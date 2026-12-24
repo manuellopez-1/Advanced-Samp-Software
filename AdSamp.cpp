@@ -3727,3 +3727,4 @@ int main(int argc, char** argv) { //okay here we get the inputs and decide the r
         ctx = std::make_unique<SerialContext>(); // single runner
         convertfromCPT(ctx.get(), processedfolder, rootdirectory, outputfolder, MDEngine, constanttopology);
     }
+}
