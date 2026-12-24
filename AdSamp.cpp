@@ -3716,15 +3716,14 @@ int main(int argc, char** argv) { //okay here we get the inputs and decide the r
         PostProcessing(RUNFOLDER, NEWFOLDER, prior, simtype);
     }else if (argc==7){
         std::unique_ptr<Context> ctx; //initialize
-        if (MDEngine == 0){
-            MPI_Init(&argc, &argv);
-        }
-        ctx = std::make_unique<SerialContext>(); // single runner
         std::string processedfolder = argv[2]; //skip first one it's meaningless to offset from controller
         std::string rootdirectory = argv[3];
         std::string outputfolder = argv[4];
         int MDEngine = std::stoi(argv[5]);
         int constanttopology = std::stoi(argv[6]);
+        if (MDEngine == 0){
+            MPI_Init(&argc, &argv);
+        }
+        ctx = std::make_unique<SerialContext>(); // single runner
         convertfromCPT(ctx.get(), processedfolder, rootdirectory, outputfolder, MDEngine, constanttopology);
     }
-}
