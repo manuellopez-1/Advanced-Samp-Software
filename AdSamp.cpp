@@ -374,6 +374,7 @@ int getenv_int(const char* name, int default_value) {
     return std::stoi(val);
 }
 
+
 #ifdef USE_SLURM //some helper functions to avoid using srun in pbs
 static int total_tasks(){ return getenv_int("SLURM_NTASKS", 1); }
 static std::string serialLauncher(){ return "srun -n 1 "; }
@@ -391,14 +392,15 @@ static std::string launchShared(int n){ return launch(n); }
 #endif
 
 
-void InitializeGMX(std::string MDPFILE,  std::string GROFILE, std::string TOPFILE,std::string NDXFILE, std::string TPRFILE, std::string CPTFILE,Context* ctx ){ //make TPR file
+void InitializeGMX(std::string MDPFILE,  std::string GROFILE, std::string TOPFILE,std::string NDXFILE, std::string TPRFILE, std::string CPTFILE,Context* ctx, bool useSrun = true){ //make TPR file
     int rank = ctx->rank();
     if (rank!=0){
         return;
     }
     int numcores = total_tasks();
     //std::string cmd = "srun --overlap --overcommit --cpu-bind=none --mem-bind=none -n " + std::to_string(numcores) + " gmx_mpi grompp -f " + MDPFILE + " -c " + GROFILE + " -r " + GROFILE + " -p " + TOPFILE + " -n " + NDXFILE + " -o " +TPRFILE + " -maxwarn 2";
-    std::string cmd = launchShared(1) + "gmx_mpi grompp -f " + MDPFILE + " -c " + GROFILE + " -r " + GROFILE + " -p " + TOPFILE + " -n " + NDXFILE + " -o " +TPRFILE + " -maxwarn 2";
+    std::string prefix = useSrun ? launchShared(1) : "";
+    std::string cmd = prefix + "gmx_mpi grompp -f " + MDPFILE + " -c " + GROFILE + " -r " + GROFILE + " -p " + TOPFILE + " -n " + NDXFILE + " -o " +TPRFILE + " -maxwarn 2";
     if (!CPTFILE.empty()){
         cmd += " -t " + CPTFILE;
     }
@@ -3027,7 +3029,7 @@ void generateimdp(){
     } 
 }
 
-void gromacsExport(Context* ctx,std::string groname, std::string cptfile, std::string outputname, int constanttopology){
+void gromacsExport(Context* ctx,std::string groname, std::string cptfile, std::string outputname, int constanttopology, bool useSrun){
     std::string topologyfile;
     std::string indexfile;
     if (constanttopology==1){
@@ -3039,12 +3041,14 @@ void gromacsExport(Context* ctx,std::string groname, std::string cptfile, std::s
     }
     int rank =ctx->rank();
     if (rank ==0){
-        InitializeGMX("i.mdp", groname, topologyfile, indexfile, "sil.tpr", cptfile, ctx);
-        std::string cmd = launch(1) + "gmx_mpi mdrun -s sil.tpr -cpi " + cptfile + " -rerun " + cptfile + " -noappend -o sil.trr";
+        InitializeGMX("i.mdp", groname, topologyfile, indexfile, "sil.tpr", cptfile, ctx, useSrun);
+        std::string mdrunPrefix = useSrun ? launch(1) : "";
+        std::string cmd = mdrunPrefix + "gmx_mpi mdrun -s sil.tpr -cpi " + cptfile + " -rerun " + cptfile + " -noappend -o sil.trr";
         std::system(cmd.c_str());
         std::vector<std::string> TRRS = listdirEnding(".", ".trr");
         std::string TRR = TRRS[0];
-        FILE* process = popen(("srun  --overlap --overcommit --cpu-bind=none --mem-bind=none --mem=0 gmx_mpi trjconv -s sil.tpr -f " + TRR + " -o " + outputname + " -center -pbc mol").c_str(), "w");
+        std::string trjPrefix = useSrun ? launchShared(1) : "";
+        FILE* process = popen((trjPrefix + "gmx_mpi trjconv -s sil.tpr -f " + TRR + " -o " + outputname + " -center -pbc mol").c_str(), "w");
         fputs("0\n0\n",process); //hopefully this works, in python it was a subprocess command that allowed multistep inputs
         pclose(process);
         std::vector<std::string> Extras = {".trr", ".edr"};
@@ -3081,10 +3085,11 @@ void convertfromCPT(Context* ctx,std::string processedfolder, std::string rootdi
             //lammps case, won't pass root directory in this case
         }else{
             std::string outputname = outputfolder + "/" + file.substr(0, file.find('.')) + ".gro";
+            if (std::filesystem::exists(outputname)) continue;
             //gotta extract the int
             int gronumber = gronameparser(processedfolder, nom);
             std::string groname = rootdirectory + "/" + std::to_string(gronumber) + ".gro";
-            gromacsExport(ctx,groname, cptfile, outputname, constanttopology);
+            gromacsExport(ctx,groname, cptfile, outputname, constanttopology, false);
         }
     }
 
@@ -3711,7 +3716,9 @@ int main(int argc, char** argv) { //okay here we get the inputs and decide the r
         PostProcessing(RUNFOLDER, NEWFOLDER, prior, simtype);
     }else if (argc==7){
         std::unique_ptr<Context> ctx; //initialize
-        MPI_Init(&argc, &argv);
+        if (MDEngine == 0){
+            MPI_Init(&argc, &argv);
+        }
         ctx = std::make_unique<SerialContext>(); // single runner
         std::string processedfolder = argv[2]; //skip first one it's meaningless to offset from controller
         std::string rootdirectory = argv[3];
